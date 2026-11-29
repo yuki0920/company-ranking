@@ -6,5 +6,5 @@ class Security < ApplicationRecord
   has_many :documents, foreign_key: :security_code, primary_key: :code, dependent: :destroy
 
   validates :code, uniqueness: true, presence: true
-  validates :name, uniqueness: true, presence: true
+  validates :name, presence: true
 end

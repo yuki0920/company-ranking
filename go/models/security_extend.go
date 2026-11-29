@@ -44,7 +44,7 @@ func SecurityListPagination(ctx context.Context, db DB, limit, offset int, sortT
 var baseSelectQuery = `
 SELECT securities.id, securities.code, securities.name, securities.industry_code, securities.market_id, industries.name, markets.name, documents.company_name_en, documents.net_sales, documents.average_annual_salary, documents.ordinary_income
 FROM securities
-INNER JOIN documents ON documents.security_code = securities.code
+INNER JOIN documents ON documents.security_code = securities.code AND securities.delisted_on IS NULL
 INNER JOIN industries ON industries.code = securities.industry_code
 INNER JOIN markets ON markets.id = securities.market_id
 `
@@ -52,7 +52,7 @@ INNER JOIN markets ON markets.id = securities.market_id
 var baseCountQuery = `
 SELECT DISTINCT securities.id
 FROM securities
-INNER JOIN documents ON documents.security_code = securities.code
+INNER JOIN documents ON documents.security_code = securities.code AND securities.delisted_on IS NULL
 INNER JOIN industries ON industries.code = securities.industry_code
 INNER JOIN markets ON markets.id = securities.market_id
 `
@@ -247,7 +247,7 @@ func SecurityCountByIndustry(ctx context.Context, db DB) (map[int]int, error) {
 		`COUNT(*) AS count_all, securities.industry_code AS securities_industry_code ` +
 		`FROM securities ` +
 		`INNER JOIN documents ` +
-		`ON documents.security_code = securities.code ` +
+		`ON documents.security_code = securities.code AND securities.delisted_on IS NULL ` +
 		`GROUP BY securities.industry_code`
 	// run
 	logf(sqlstr)
@@ -279,7 +279,7 @@ func SecurityCountByMarket(ctx context.Context, db DB) (map[int]int, error) {
 		`COUNT(*) AS count_all, securities.market_id AS securities_market_id ` +
 		`FROM securities ` +
 		`INNER JOIN documents ` +
-		`ON documents.security_code = securities.code ` +
+		`ON documents.security_code = securities.code AND securities.delisted_on IS NULL ` +
 		`GROUP BY securities.market_id`
 	// run
 	logf(sqlstr)
@@ -306,7 +306,7 @@ func SecurityCountByMarket(ctx context.Context, db DB) (map[int]int, error) {
 
 func SecurityCodes(ctx context.Context, db DB) ([]string, error) {
 	codes := []string{}
-	const sqlstr = `SELECT code FROM securities INNER JOIN documents ON documents.security_code = securities.code ORDER BY securities.code`
+	const sqlstr = `SELECT code FROM securities INNER JOIN documents ON documents.security_code = securities.code AND securities.delisted_on IS NULL ORDER BY securities.code`
 	logf(sqlstr)
 	rows, err := db.QueryContext(ctx, sqlstr)
 	if err != nil {
@@ -326,4 +326,24 @@ func SecurityCodes(ctx context.Context, db DB) ([]string, error) {
 		return codes, logerror(err)
 	}
 	return codes, nil
+}
+
+// ListedSecurityByCode looks up a security for the public company page.
+func ListedSecurityByCode(ctx context.Context, db DB, code string) (*Security, error) {
+	return lookupSecurity(ctx, db, `WHERE code = $1 AND delisted_on IS NULL`, code)
+}
+
+// SecurityByName prefers the current issuer when a name has been reused.
+func SecurityByName(ctx context.Context, db DB, name string) (*Security, error) {
+	return lookupSecurity(ctx, db, `WHERE name = $1 ORDER BY delisted_on DESC NULLS FIRST, id DESC LIMIT 1`, name)
+}
+
+func lookupSecurity(ctx context.Context, db DB, condition, value string) (*Security, error) {
+	const selectSecurity = `SELECT id, code, name, market_id, industry_code, created_at, updated_at FROM securities `
+	s := Security{_exists: true}
+	err := db.QueryRowContext(ctx, selectSecurity+condition, value).Scan(&s.ID, &s.Code, &s.Name, &s.MarketID, &s.IndustryCode, &s.CreatedAt, &s.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
 }

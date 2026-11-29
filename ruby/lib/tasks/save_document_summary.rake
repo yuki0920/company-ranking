@@ -53,7 +53,7 @@ namespace :save_document_summary do
   end
 
   def backfill_missing(first, last)
-    codes = Security.where.missing(:documents).pluck(:code).to_set
+    codes = Security.where(delisted_on: nil).where.missing(:documents).pluck(:code).to_set
     return if codes.empty?
 
     issuer_codes = EdinetIssuerCodes.for(codes)

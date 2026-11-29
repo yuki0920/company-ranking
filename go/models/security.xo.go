@@ -217,26 +217,6 @@ func SecuritiesByMarketID(ctx context.Context, db DB, marketID int64) ([]*Securi
 	return res, nil
 }
 
-// SecurityByName retrieves a row from 'public.securities' as a [Security].
-//
-// Generated from index 'index_securities_on_name'.
-func SecurityByName(ctx context.Context, db DB, name string) (*Security, error) {
-	// query
-	const sqlstr = `SELECT ` +
-		`id, code, name, market_id, industry_code, created_at, updated_at ` +
-		`FROM public.securities ` +
-		`WHERE name = $1`
-	// run
-	logf(sqlstr, name)
-	s := Security{
-		_exists: true,
-	}
-	if err := db.QueryRowContext(ctx, sqlstr, name).Scan(&s.ID, &s.Code, &s.Name, &s.MarketID, &s.IndustryCode, &s.CreatedAt, &s.UpdatedAt); err != nil {
-		return nil, logerror(err)
-	}
-	return &s, nil
-}
-
 // SecurityByID retrieves a row from 'public.securities' as a [Security].
 //
 // Generated from index 'securities_pkey'.

@@ -35,7 +35,8 @@ CREATE TABLE securities (
   created_at TIMESTAMP(6) WITHOUT TIME ZONE NOT NULL,
   updated_at TIMESTAMP(6) WITHOUT TIME ZONE NOT NULL,
   UNIQUE (code),
-  UNIQUE (name),
+  last_listed_on DATE,
+  delisted_on DATE,
   PRIMARY KEY (id)
 );
 

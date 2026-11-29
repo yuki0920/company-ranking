@@ -241,6 +241,8 @@ CREATE TABLE IF NOT EXISTS "public"."securities" (
     "name" character varying NOT NULL,
     "market_id" bigint NOT NULL,
     "industry_code" integer NOT NULL,
+    "last_listed_on" date,
+    "delisted_on" date,
     "created_at" timestamp(6) without time zone NOT NULL,
     "updated_at" timestamp(6) without time zone NOT NULL
 );
@@ -395,7 +397,7 @@ CREATE INDEX "index_securities_on_market_id" ON "public"."securities" USING "btr
 
 
 
-CREATE UNIQUE INDEX "index_securities_on_name" ON "public"."securities" USING "btree" ("name");
+CREATE INDEX "index_securities_on_name" ON "public"."securities" USING "btree" ("name");
 
 
 
