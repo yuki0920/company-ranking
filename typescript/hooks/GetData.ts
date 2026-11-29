@@ -1,9 +1,11 @@
 import {
   DefaultApi,
+  ResponseError,
   Configuration,
   ListCompaniesSortTypeEnum,
   ListCompaniesRequest,
 } from "@/client"
+import { notFound } from "next/navigation"
 import { NEXT_PUBLIC_API_URL } from "@/constant"
 
 const config = new Configuration({ basePath: NEXT_PUBLIC_API_URL })
@@ -37,11 +39,16 @@ export const listCompanies = async ({
 }
 
 export const getCompany = async ({ code }: { code: number }) => {
-  const { company } = await api.getCompany(
-    { code: code.toString() },
-    { next: { revalidate: defaultRevalidate } },
-  )
-  return company
+  try {
+    const { company } = await api.getCompany(
+      { code: code.toString() },
+      { next: { revalidate: defaultRevalidate } },
+    )
+    return company
+  } catch (error) {
+    if (error instanceof ResponseError && error.response.status === 404) notFound()
+    throw error
+  }
 }
 
 export const getMarket = async ({ id }: { id: number }) => {

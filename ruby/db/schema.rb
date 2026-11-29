@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.0].define(version: 2024_06_16_082548) do
+ActiveRecord::Schema[7.0].define(version: 2026_11_29_020000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "plpgsql"
 
@@ -89,10 +89,12 @@ ActiveRecord::Schema[7.0].define(version: 2024_06_16_082548) do
     t.integer "industry_code", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.date "last_listed_on"
+    t.date "delisted_on"
     t.index ["code"], name: "index_securities_on_code", unique: true
     t.index ["industry_code"], name: "index_securities_on_industry_code"
     t.index ["market_id"], name: "index_securities_on_market_id"
-    t.index ["name"], name: "index_securities_on_name", unique: true
+    t.index ["name"], name: "index_securities_on_name"
   end
 
   create_table "security_lists", force: :cascade do |t|

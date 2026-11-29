@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -183,7 +184,11 @@ const securityNotFound string = "security not found: "
 func (s *Server) GetCompany(w http.ResponseWriter, r *http.Request, code string) {
 	ctx := context.Background()
 
-	sec, err := models.SecurityByCode(ctx, s.DB, code)
+	sec, err := models.ListedSecurityByCode(ctx, s.DB, code)
+	if errors.Is(err, sql.ErrNoRows) {
+		ErrorResponse(w, http.StatusNotFound, securityNotFound+code)
+		return
+	}
 	if err != nil {
 		message := securityNotFound + code
 		ErrorResponse(w, http.StatusInternalServerError, message)

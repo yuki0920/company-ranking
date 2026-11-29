@@ -435,3 +435,28 @@ func TestListIndustry(t *testing.T) {
 		t.Errorf("differs: (-want +got)\n%s", diff)
 	}
 }
+
+func TestDelistedCompany(t *testing.T) {
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, "UPDATE securities SET delisted_on = CURRENT_DATE WHERE code = '1001'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(ctx, "UPDATE securities SET delisted_on = NULL WHERE code = '1001'"); err != nil {
+			t.Error(err)
+		}
+	})
+	w := httptest.NewRecorder()
+	s.GetCompany(w, httptest.NewRequestWithContext(ctx, "GET", "/api/v1/companies/1001", nil), "1001")
+	if w.Code != 404 {
+		t.Fatalf("delisted company status = %d", w.Code)
+	}
+	codes, err := models.SecurityCodes(ctx, db)
+	if err != nil || len(codes) != 2 {
+		t.Fatalf("listed codes = %v, error = %v", codes, err)
+	}
+	count, err := models.SecurityListCount(ctx, db, nil, nil, nil, nil)
+	if err != nil || count != 2 {
+		t.Fatalf("listed count = %d, error = %v", count, err)
+	}
+}

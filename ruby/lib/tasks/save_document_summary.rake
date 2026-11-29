@@ -50,7 +50,7 @@ namespace :save_document_summary do
     last = Date.iso8601(args.fetch(:to))
     raise ArgumentError, 'from must be on or before to' if first > last
 
-    codes = Security.where.missing(:documents).pluck(:code).to_set
+    codes = Security.where(delisted_on: nil).where.missing(:documents).pluck(:code).to_set
     last.step(first, -1) do |date|
       break if codes.empty?
 
