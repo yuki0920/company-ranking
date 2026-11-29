@@ -44,6 +44,22 @@ namespace :save_document_summary do
     end
   end
 
+  desc '指定期間を新しい日から調べ、報告書がない銘柄の直近の有価証券報告書を取得する'
+  task :missing, %i[from to] => :environment do |_, args|
+    first = Date.iso8601(args.fetch(:from))
+    last = Date.iso8601(args.fetch(:to))
+    raise ArgumentError, 'from must be on or before to' if first > last
+
+    codes = Security.where.missing(:documents).pluck(:code).to_set
+    last.step(first, -1) do |date|
+      break if codes.empty?
+
+      Document.save_summary(date, security_codes: codes)
+      codes.subtract(Document.where(security_code: codes.to_a).distinct.pluck(:security_code))
+    end
+    Rails.logger.info("No annual filing found in the requested period: #{codes.to_a.sort.join(', ')}")
+  end
+
   def save_summary(date)
     Rails.logger.info("#{date}分の書類取得開始")
     Document.save_summary(date)

@@ -52,6 +52,7 @@ gem 'mechanize'
 gem 'nokogiri', '~> 1.13.10', '< 1.14.0'
 
 gem 'pry-rails'
+gem 'roo', '~> 2.10.1'
 gem 'rubyzip'
 gem 'slack-notifier'
 gem 'spreadsheet'

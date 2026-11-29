@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
 class DocumentParser::CorporateInformation
-  require 'open-uri'
-
   include ::ElementUtil
 
-  def initialize(src_path)
-    @src_path = src_path
+  ADDITIONAL_SALES_TAGS = /:(?:SalesAndFinancialServicesRevenueIFRSKeyFinancialData|InsuranceRevenueIFRSKeyFinancialData|OperatingRevenue2SummaryOfBusinessResults|OperatingRevenues?SummaryOfBusinessResults|OperatingRevenuesKeyFinancialData|BusinessRevenueKeyFinancialData)\z/.freeze
+
+  def initialize(src_path, employee_path = nil)
+    @employee_path = employee_path
     @document = Document::CorporateInformation.new
-    html = URI.open(@src_path).read
+    html = File.binread(src_path)
     @parsed_html = Nokogiri::HTML.parse(html)
     # NOE: 親会社(連結会社)のフラグ Prior1YearDuration は連結会社のみ、提出会社はPrior4YearDuration_NonConsolidatedMemberになる
     @is_consolidated_company = @parsed_html.css('nonfraction').any? { |element| element.attr('contextref') == 'CurrentYearDuration' }
@@ -16,7 +16,8 @@ class DocumentParser::CorporateInformation
 
   def parse
     parse_settlement_info
-    parse_employee_info
+    parse_employee_info(@parsed_html)
+    parse_employee_info(Nokogiri::HTML.parse(File.binread(@employee_path))) if @employee_path
 
     @document
   end
@@ -27,7 +28,9 @@ class DocumentParser::CorporateInformation
     @parsed_html.css('nonfraction').each do |element|
       case element.attr('name')
       # 連結経営指標等
-      when /NetSales/, /:Revenue/, /OperatingRevenuesIFRSKeyFinancialData/, /RevenuesUSGAAPSummaryOfBusinessResults/, /OperatingRevenue1SummaryOfBusinessResults/, /OrdinaryIncomeSummaryOfBusinessResults/, /BusinessRevenueSummaryOfBusinessResults/ # 売上高
+      when ADDITIONAL_SALES_TAGS, /NetSales/, /:Revenue/, /OperatingRevenuesIFRSKeyFinancialData/, /RevenuesUSGAAPSummaryOfBusinessResults/, /OperatingRevenue1SummaryOfBusinessResults/, /OrdinaryIncomeSummaryOfBusinessResults/, /BusinessRevenueSummaryOfBusinessResults/ # 売上高
+        next if element.text.strip.empty? || element['xsi:nil'] == 'true'
+
         if current_year_duration?(element)
           if @document.net_sales.nil?
             @document.net_sales = calculate_scale(element)
@@ -127,9 +130,12 @@ class DocumentParser::CorporateInformation
     element.attr('contextref') == 'CurrentYearInstant_NonConsolidatedMember'
   end
 
-  def parse_employee_info
-    @parsed_html.css('nonfraction').each do |element|
+  def parse_employee_info(html)
+    months = {}
+    html.css('nonfraction').each do |element|
       next unless element.attr('contextref') == 'CurrentYearInstant_NonConsolidatedMember'
+
+      next if element.text.strip.empty? || element['xsi:nil'] == 'true'
 
       case element.attr('name')
       when 'jpcrp_cor:NumberOfEmployees'
@@ -138,9 +144,17 @@ class DocumentParser::CorporateInformation
         @document.average_age_years = element.text
       when 'jpcrp_cor:AverageLengthOfServiceYearsInformationAboutReportingCompanyInformationAboutEmployees'
         @document.average_length_of_service_years = element.text
+      when 'jpcrp_cor:AverageAgeMonthsInformationAboutReportingCompanyInformationAboutEmployees'
+        months[:average_age_years] = calculate_scale(element)
+      when 'jpcrp_cor:AverageLengthOfServiceMonthsInformationAboutReportingCompanyInformationAboutEmployees'
+        months[:average_length_of_service_years] = calculate_scale(element)
       when 'jpcrp_cor:AverageAnnualSalaryInformationAboutReportingCompanyInformationAboutEmployees'
         @document.average_annual_salary = adjust_salary(calculate_scale(element))
       end
+    end
+    months.each do |field, value|
+      years = @document.public_send(field)
+      @document.public_send("#{field}=", (years + (value / 12.0)).round(1)) if years
     end
   end
 end
