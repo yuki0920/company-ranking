@@ -7,12 +7,15 @@ class DocumentParser::CorporateInformation
 
   ISSUER_SALES_TAGS = %w[jpcrp030000-asr_E00007-000:IncomeIFRSKeyFinancialData jpcrp030000-asr_E05701-000:ProceedsKeyFinancialData].freeze
 
-  def initialize(src_path)
+  def initialize(src_path, year: 'CurrentYear')
+    @duration = "#{year}Duration"
+    @prior_duration = "Prior#{year[/\d+/].to_i + 1}YearDuration"
+    @instant = "#{year}Instant"
     @document = Document::CorporateInformation.new
     html = File.binread(src_path)
     @parsed_html = Nokogiri::HTML.parse(html)
     # NOE: 親会社(連結会社)のフラグ Prior1YearDuration は連結会社のみ、提出会社はPrior4YearDuration_NonConsolidatedMemberになる
-    @is_consolidated_company = @parsed_html.css('nonfraction').any? { |element| element.attr('contextref') == 'CurrentYearDuration' }
+    @is_consolidated_company = @parsed_html.css('nonfraction').any? { |element| element.attr('contextref') == @duration }
   end
 
   def parse(employee_pages = [])
@@ -114,23 +117,23 @@ class DocumentParser::CorporateInformation
 
   # TODO: rename & refactor
   def current_year_duration?(element)
-    element.attr('contextref') == 'CurrentYearDuration' || (!@is_consolidated_company && element.attr('contextref') == 'CurrentYearDuration_NonConsolidatedMember')
+    element.attr('contextref') == @duration || (!@is_consolidated_company && element.attr('contextref') == "#{@duration}_NonConsolidatedMember")
   end
 
   def prior_1year_duration?(element)
-    element.attr('contextref') == 'Prior1YearDuration' || (!@is_consolidated_company && element.attr('contextref') == 'Prior1YearDuration_NonConsolidatedMember')
+    element.attr('contextref') == @prior_duration || (!@is_consolidated_company && element.attr('contextref') == "#{@prior_duration}_NonConsolidatedMember")
   end
 
   def current_year_instant?(element)
-    element.attr('contextref') == 'CurrentYearInstant' || (!@is_consolidated_company && element.attr('contextref') == 'CurrentYearInstant_NonConsolidatedMember')
+    element.attr('contextref') == @instant || (!@is_consolidated_company && element.attr('contextref') == "#{@instant}_NonConsolidatedMember")
   end
 
   def current_year_non_consolidated_duration?(element)
-    element.attr('contextref') == 'CurrentYearDuration_NonConsolidatedMember'
+    element.attr('contextref') == "#{@duration}_NonConsolidatedMember"
   end
 
   def current_year_non_consolidated_instant?(element)
-    element.attr('contextref') == 'CurrentYearInstant_NonConsolidatedMember'
+    element.attr('contextref') == "#{@instant}_NonConsolidatedMember"
   end
 
   def read_employee_facts(html, fields)
