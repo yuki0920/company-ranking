@@ -38,7 +38,7 @@ class Document < ApplicationRecord
   EDINET_API_KEY = ENV.fetch('EDINET_API_KEY', nil)
   DOC_LIST_URL = 'https://api.edinet-fsa.go.jp/api/v2/documents.json'
   DOC_URL = 'https://api.edinet-fsa.go.jp/api/v2/documents'
-  REPORT_PAGES = /\AXBRL\/PublicDoc\/(0000000|0101010|0104010)_[^\/]+_ixbrl\.htm\z/.freeze
+  PUBLIC_REPORT = %r{\AXBRL/PublicDoc/(\d{7})_[^/]+_ixbrl\.htm\z}.freeze
   RECOVERY_FIELDS = %w[average_annual_salary average_age_years average_length_of_service_years number_of_employees last_year_net_sales net_sales].freeze
 
   belongs_to :security, foreign_key: 'security_code', primary_key: 'code'
@@ -107,30 +107,34 @@ class Document < ApplicationRecord
     raise "#{document_id}: EDINET HTTP #{response.status}" unless response.success?
 
     Dir.mktmpdir('edinet') do |dir|
-      pages = {}
       Zip::File.open_buffer(response.body) do |zip|
-        zip.each do |entry|
-          match = REPORT_PAGES.match(entry.name)
-          next unless match
+        public_pages = zip.entries.select { |entry| PUBLIC_REPORT.match?(entry.name) }
+        financial_page = public_pages.find { |entry| File.basename(entry.name).start_with?('0101010_') }
+        financial_path = File.join(dir, 'financial.htm')
+        raise "Missing financial summary in #{document_id}" unless financial_page
 
-          path = File.join(dir, File.basename(entry.name))
-          entry.extract(path)
-          pages[match[1]] = path
+        financial_page.extract(financial_path)
+        employee_pages = (public_pages - [financial_page]).lazy.filter_map do |entry|
+          html = entry.get_input_stream.read
+          html if html.include?('InformationAboutReportingCompanyInformationAboutEmployees')
         end
-      end
-
-      financials = DocumentParser::CorporateInformation.new(pages.fetch('0101010'), pages['0104010']).parse.attributes
-      with_lock do
-        if fill_missing
-          assign_attributes(financials.slice(*RECOVERY_FIELDS).select { |field, value| self[field].nil? && !value.nil? })
+        financials = DocumentParser::CorporateInformation.new(financial_path).parse(employee_pages).attributes
+        fields = if fill_missing
+          financials.slice(*RECOVERY_FIELDS).compact
         else
-          header = DocumentParser::Header.new(pages.fetch('0000000')).parse.attributes
-          # The list API supplies the filing date in ISO format.
-          assign_attributes(header.except('submitted_at'))
-          assign_attributes(financials)
+          header = public_pages.find { |entry| File.basename(entry.name).start_with?('0000000_') }
+          raise "Missing report header in #{document_id}" unless header
+
+          header_path = File.join(dir, 'header.htm')
+          header.extract(header_path)
+                   # The list API supplies the filing date in ISO format.
+          DocumentParser::Header.new(header_path).parse.attributes.except('submitted_at').merge(financials)
         end
-        self.details_searched_at = Time.current
-        save!
+
+        with_lock do
+          fields = fields.select { |field, _| self[field].nil? } if fill_missing
+          update!(fields.merge(details_searched_at: Time.current))
+        end
       end
     end
   end

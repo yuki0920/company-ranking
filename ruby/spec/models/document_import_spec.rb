@@ -10,7 +10,7 @@ RSpec.describe Document do
   it 'recovers only missing fields from a split report, including issuer-specific sales and salary scale' do
     pages = {
       '0101010' => '<ix:nonFraction name="issuer:SalesAndFinancialServicesRevenueIFRSKeyFinancialData" contextRef="CurrentYearDuration" scale="6">12,479,620</ix:nonFraction>',
-      '0104010' => '<ix:nonFraction name="jpcrp_cor:AverageAnnualSalaryInformationAboutReportingCompanyInformationAboutEmployees" contextRef="CurrentYearInstant_NonConsolidatedMember" scale="3">12,887</ix:nonFraction>'
+      '0104020' => '<ix:nonFraction name="jpcrp_cor:AverageAnnualSalaryInformationAboutReportingCompanyInformationAboutEmployees" contextRef="CurrentYearInstant_NonConsolidatedMember" scale="3">12,887</ix:nonFraction>'
     }
     zip = Zip::OutputStream.write_buffer do |out|
       pages.each do |prefix, html|

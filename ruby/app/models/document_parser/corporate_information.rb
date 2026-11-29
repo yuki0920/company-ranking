@@ -5,8 +5,9 @@ class DocumentParser::CorporateInformation
 
   ADDITIONAL_SALES_TAGS = /:(?:SalesAndFinancialServicesRevenueIFRSKeyFinancialData|InsuranceRevenueIFRSKeyFinancialData|OperatingRevenue2SummaryOfBusinessResults|OperatingRevenues?SummaryOfBusinessResults|OperatingRevenuesKeyFinancialData|BusinessRevenueKeyFinancialData)\z/.freeze
 
-  def initialize(src_path, employee_path = nil)
-    @employee_path = employee_path
+  ISSUER_SALES_TAGS = %w[jpcrp030000-asr_E00007-000:IncomeIFRSKeyFinancialData jpcrp030000-asr_E05701-000:ProceedsKeyFinancialData].freeze
+
+  def initialize(src_path)
     @document = Document::CorporateInformation.new
     html = File.binread(src_path)
     @parsed_html = Nokogiri::HTML.parse(html)
@@ -14,10 +15,12 @@ class DocumentParser::CorporateInformation
     @is_consolidated_company = @parsed_html.css('nonfraction').any? { |element| element.attr('contextref') == 'CurrentYearDuration' }
   end
 
-  def parse
+  def parse(employee_pages = [])
     parse_settlement_info
-    parse_employee_info(@parsed_html)
-    parse_employee_info(Nokogiri::HTML.parse(File.binread(@employee_path))) if @employee_path
+    fields = {}
+    read_employee_facts(@parsed_html, fields)
+    employee_pages.each { |html| read_employee_facts(Nokogiri::HTML.parse(html), fields) }
+    assign_employee_facts(fields)
 
     @document
   end
@@ -28,7 +31,7 @@ class DocumentParser::CorporateInformation
     @parsed_html.css('nonfraction').each do |element|
       case element.attr('name')
       # 連結経営指標等
-      when ADDITIONAL_SALES_TAGS, /NetSales/, /:Revenue/, /OperatingRevenuesIFRSKeyFinancialData/, /RevenuesUSGAAPSummaryOfBusinessResults/, /OperatingRevenue1SummaryOfBusinessResults/, /OrdinaryIncomeSummaryOfBusinessResults/, /BusinessRevenueSummaryOfBusinessResults/ # 売上高
+      when *ISSUER_SALES_TAGS, ADDITIONAL_SALES_TAGS, /NetSales/, /:Revenue/, /OperatingRevenuesIFRSKeyFinancialData/, /RevenuesUSGAAPSummaryOfBusinessResults/, /OperatingRevenue1SummaryOfBusinessResults/, /OrdinaryIncomeSummaryOfBusinessResults/, /BusinessRevenueSummaryOfBusinessResults/ # 売上高
         next if element.text.strip.empty? || element['xsi:nil'] == 'true'
 
         if current_year_duration?(element)
@@ -130,32 +133,34 @@ class DocumentParser::CorporateInformation
     element.attr('contextref') == 'CurrentYearInstant_NonConsolidatedMember'
   end
 
-  def parse_employee_info(html)
-    months = {}
+  def read_employee_facts(html, fields)
     html.css('nonfraction').each do |element|
-      next unless element.attr('contextref') == 'CurrentYearInstant_NonConsolidatedMember'
-
+      next unless current_year_non_consolidated_instant?(element)
       next if element.text.strip.empty? || element['xsi:nil'] == 'true'
 
-      case element.attr('name')
+      case element['name']
       when 'jpcrp_cor:NumberOfEmployees'
-        @document.number_of_employees = calculate_scale(element)
-      when 'jpcrp_cor:AverageAgeYearsInformationAboutReportingCompanyInformationAboutEmployees'
-        @document.average_age_years = element.text
-      when 'jpcrp_cor:AverageLengthOfServiceYearsInformationAboutReportingCompanyInformationAboutEmployees'
-        @document.average_length_of_service_years = element.text
-      when 'jpcrp_cor:AverageAgeMonthsInformationAboutReportingCompanyInformationAboutEmployees'
-        months[:average_age_years] = calculate_scale(element)
-      when 'jpcrp_cor:AverageLengthOfServiceMonthsInformationAboutReportingCompanyInformationAboutEmployees'
-        months[:average_length_of_service_years] = calculate_scale(element)
+        fields[:number_of_employees] = calculate_scale(element)
       when 'jpcrp_cor:AverageAnnualSalaryInformationAboutReportingCompanyInformationAboutEmployees'
-        @document.average_annual_salary = adjust_salary(calculate_scale(element))
+        fields[:average_annual_salary] = adjust_salary(calculate_scale(element))
+      when 'jpcrp_cor:AverageAgeYearsInformationAboutReportingCompanyInformationAboutEmployees'
+        fields[:average_age_years] = calculate_scale(element)
+      when 'jpcrp_cor:AverageAgeMonthsInformationAboutReportingCompanyInformationAboutEmployees'
+        fields[:age_months] = calculate_scale(element)
+      when 'jpcrp_cor:AverageLengthOfServiceYearsInformationAboutReportingCompanyInformationAboutEmployees'
+        fields[:average_length_of_service_years] = calculate_scale(element)
+      when 'jpcrp_cor:AverageLengthOfServiceMonthsInformationAboutReportingCompanyInformationAboutEmployees'
+        fields[:service_months] = calculate_scale(element)
       end
     end
-    months.each do |field, value|
-      years = @document.public_send(field)
-      @document.public_send("#{field}=", (years + (value / 12.0)).round(1)) if years
+  end
+
+  def assign_employee_facts(fields)
+    { age_months: :average_age_years, service_months: :average_length_of_service_years }.each do |month_key, year_key|
+      months = fields.delete(month_key)
+      fields[year_key] = (fields[year_key] + (months / 12.0)).round(1) if months && fields[year_key]
     end
+    @document.assign_attributes(fields)
   end
 end
 
