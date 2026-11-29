@@ -38,6 +38,7 @@ class Document < ApplicationRecord
   EDINET_API_KEY = ENV.fetch('EDINET_API_KEY', nil)
   DOC_LIST_URL = 'https://api.edinet-fsa.go.jp/api/v2/documents.json'
   DOC_URL = 'https://api.edinet-fsa.go.jp/api/v2/documents'
+  ANNUAL_FORMS = %w[030000 040000].freeze
   PUBLIC_REPORT = %r{\AXBRL/PublicDoc/(\d{7})_[^/]+_ixbrl\.htm\z}.freeze
   RECOVERY_FIELDS = %w[average_annual_salary average_age_years average_length_of_service_years number_of_employees last_year_net_sales net_sales].freeze
 
@@ -50,7 +51,7 @@ class Document < ApplicationRecord
   validates :period_ended_at, presence: true
 
   class << self
-    def save_summary(date, security_codes: nil)
+    def save_summary(date, security_codes: nil, issuer_codes: {})
       # NOTE: type=1がメタデータのみ、2がメタデータ+書類一覧
       params = { date: date, type: 2, 'Subscription-Key': EDINET_API_KEY }
       response = Faraday.get(DOC_LIST_URL, params)
@@ -66,13 +67,22 @@ class Document < ApplicationRecord
       # ordinanceCode: 府令コード
       # formCode: 様式コード
       transaction do
-        documents = body[:results].select { |document| document[:ordinanceCode] == '010' && document[:formCode] == '030000' && !document[:secCode].nil? }
+        documents = body.fetch(:results).select do |document|
+          document[:ordinanceCode] == '010' && ANNUAL_FORMS.include?(document[:formCode]) &&
+            document[:docTypeCode] == '120' && document[:withdrawalStatus] == '0' && document[:xbrlFlag] == '1'
+        end
 
         documents.each do |document|
           edinet_code = document[:edinetCode]
           next unless edinet_code
 
-          security_code = document[:secCode][..-2] # NOTE: 最後の0を削除
+          stock = document[:secCode]
+          security_code = if stock.blank? || stock == '00000'
+            issuer_codes[edinet_code]
+          else
+            stock.delete_suffix('0')
+          end
+          next unless security_code
           next if security_codes&.exclude?(security_code)
           next unless Security.exists?(code: security_code)
 
@@ -113,16 +123,23 @@ class Document < ApplicationRecord
         financial_path = File.join(dir, 'financial.htm')
         raise "Missing financial summary in #{document_id}" unless financial_page
 
+        header = public_pages.find { |entry| File.basename(entry.name).start_with?('0000000_') }
+        year = if financial_page.name.include?('_jpcrp040000-')
+          raise "Missing period contexts in #{document_id}" unless header
+
+          DocumentParser::Header.period_context(header.get_input_stream.read, period_started_at, period_ended_at)
+        else
+          'CurrentYear'
+        end
         financial_page.extract(financial_path)
         employee_pages = (public_pages - [financial_page]).lazy.filter_map do |entry|
           html = entry.get_input_stream.read
           html if html.include?('InformationAboutReportingCompanyInformationAboutEmployees')
         end
-        financials = DocumentParser::CorporateInformation.new(financial_path).parse(employee_pages).attributes
+        financials = DocumentParser::CorporateInformation.new(financial_path, year: year).parse(employee_pages).attributes
         fields = if fill_missing
           financials.slice(*RECOVERY_FIELDS).compact
         else
-          header = public_pages.find { |entry| File.basename(entry.name).start_with?('0000000_') }
           raise "Missing report header in #{document_id}" unless header
 
           header_path = File.join(dir, 'header.htm')
