@@ -39,6 +39,8 @@ jobs:
         run: npm run lint
       - name: Reviewdog
         uses: reviewdog/action-eslint@v1
+        env:
+          ESLINT_USE_FLAT_CONFIG: "false"
         with:
           workdir: typescript
   next-prettier:

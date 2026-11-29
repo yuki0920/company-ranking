@@ -32,13 +32,15 @@ class Document < ApplicationRecord
   #   :englishDocFlag=>"0"
   # }
 
-  require 'open-uri'
+  require 'tmpdir'
   require 'zip'
 
   EDINET_API_KEY = ENV.fetch('EDINET_API_KEY', nil)
   DOC_LIST_URL = 'https://api.edinet-fsa.go.jp/api/v2/documents.json'
   DOC_URL = 'https://api.edinet-fsa.go.jp/api/v2/documents'
-  PAGE_NUMBER = { header: '0000000', corporate_information: '0101010' }.freeze
+  ANNUAL_FORMS = %w[030000 040000].freeze
+  PUBLIC_REPORT = %r{\AXBRL/PublicDoc/(\d{7})_[^/]+_ixbrl\.htm\z}.freeze
+  RECOVERY_FIELDS = %w[average_annual_salary average_age_years average_length_of_service_years number_of_employees last_year_net_sales net_sales].freeze
 
   belongs_to :security, foreign_key: 'security_code', primary_key: 'code'
 
@@ -49,14 +51,13 @@ class Document < ApplicationRecord
   validates :period_ended_at, presence: true
 
   class << self
-    def save_summary(date)
+    def save_summary(date, security_codes: nil, issuer_codes: {})
       # NOTE: type=1がメタデータのみ、2がメタデータ+書類一覧
       params = { date: date, type: 2, 'Subscription-Key': EDINET_API_KEY }
       response = Faraday.get(DOC_LIST_URL, params)
 
       unless response.status == 200
         Rails.logger.error("status: #{response.status}, body: #{response.body}")
-        Rails.logger.info("EDINET_API_KEY: #{EDINET_API_KEY}")
 
         raise "#{date}の書類一覧取得に失敗しました"
       end
@@ -66,17 +67,27 @@ class Document < ApplicationRecord
       # ordinanceCode: 府令コード
       # formCode: 様式コード
       transaction do
-        documents = body[:results].select { |document| document[:ordinanceCode] == '010' && document[:formCode] == '030000' && !document[:secCode].nil? }
+        documents = body.fetch(:results).select do |document|
+          document[:ordinanceCode] == '010' && ANNUAL_FORMS.include?(document[:formCode]) &&
+            document[:docTypeCode] == '120' && document[:withdrawalStatus] == '0' && document[:xbrlFlag] == '1'
+        end
 
         documents.each do |document|
           edinet_code = document[:edinetCode]
           next unless edinet_code
 
-          security_code = document[:secCode][..-2] # NOTE: 最後の0を削除
-          next unless Security.find_by(code: security_code)
+          stock = document[:secCode]
+          security_code = if stock.blank? || stock == '00000'
+            issuer_codes[edinet_code]
+          else
+            stock.delete_suffix('0')
+          end
+          next unless security_code
+          next if security_codes&.exclude?(security_code)
+          next unless Security.exists?(code: security_code)
 
           # NOTE: バッチ処理日より1年古いレコードを削除する HerokuのPostgresのレコード数10,000を超過させないため
-          Document.where(security_code: security_code).where(submitted_at: ...Time.zone.today.ago(1.year)).destroy_all
+          Document.where(security_code: security_code).where(submitted_at: ...Time.zone.today.ago(1.year)).destroy_all unless security_codes
 
           document_id = document[:docID]
           next if Document.find_by(document_id: document_id)
@@ -100,87 +111,48 @@ class Document < ApplicationRecord
     end
   end
 
-  def download
-    Rails.logger.info("document_id: #{document_id} ダウンロード開始")
-    return if File.exist?(document_zip_path)
-
-    # NOTE: type=1はXBRLファイルと監査報告書を取得する
+  def import_details!(fill_missing: false)
     params = { type: 1, 'Subscription-Key': EDINET_API_KEY }
     response = Faraday.get("#{DOC_URL}/#{document_id}", params)
+    raise "#{document_id}: EDINET HTTP #{response.status}" unless response.success?
 
-    unless response.status == 200
-      Rails.logger.error("status: #{response.status}, body: #{response.body}")
-      Rails.logger.info("EDINET_API_KEY: #{EDINET_API_KEY}")
+    Dir.mktmpdir('edinet') do |dir|
+      Zip::File.open_buffer(response.body) do |zip|
+        public_pages = zip.entries.select { |entry| PUBLIC_REPORT.match?(entry.name) }
+        financial_page = public_pages.find { |entry| File.basename(entry.name).start_with?('0101010_') }
+        financial_path = File.join(dir, 'financial.htm')
+        raise "Missing financial summary in #{document_id}" unless financial_page
 
-      raise "#{document_id}の書類取得に失敗しました"
-    end
+        header = public_pages.find { |entry| File.basename(entry.name).start_with?('0000000_') }
+        year = if financial_page.name.include?('_jpcrp040000-')
+          raise "Missing period contexts in #{document_id}" unless header
 
-    FileUtils.mkdir_p(document_dir_path)
+          DocumentParser::Header.period_context(header.get_input_stream.read, period_started_at, period_ended_at)
+        else
+          'CurrentYear'
+        end
+        financial_page.extract(financial_path)
+        employee_pages = (public_pages - [financial_page]).lazy.filter_map do |entry|
+          html = entry.get_input_stream.read
+          html if html.include?('InformationAboutReportingCompanyInformationAboutEmployees')
+        end
+        financials = DocumentParser::CorporateInformation.new(financial_path, year: year).parse(employee_pages).attributes
+        fields = if fill_missing
+          financials.slice(*RECOVERY_FIELDS).compact
+        else
+          raise "Missing report header in #{document_id}" unless header
 
-    File.binwrite(document_zip_path, response.body)
-  end
+          header_path = File.join(dir, 'header.htm')
+          header.extract(header_path)
+                   # The list API supplies the filing date in ISO format.
+          DocumentParser::Header.new(header_path).parse.attributes.except('submitted_at').merge(financials)
+        end
 
-  def unzip
-    return unless File.exist?(document_zip_path)
-
-    Zip::File.open(document_zip_path) do |zip|
-      zip.each do |file|
-        file_name = file.name
-
-        next if PAGE_NUMBER.values.none? { |target_num| file_name.include?(target_num) }
-
-        dir = document_file_path(File.dirname(file_name))
-        FileUtils.mkdir_p(dir)
-
-        # { true } は展開先に同名ファイルが存在する場合に上書きする指定
-        zip.extract(file, document_file_path(file_name)) { true }
+        with_lock do
+          fields = fields.select { |field, _| self[field].nil? } if fill_missing
+          update!(fields.merge(details_searched_at: Time.current))
+        end
       end
     end
-  end
-
-  def save_detail!
-    assign_attributes(DocumentParser::Header.new(header_path).parse.attributes) if header_path
-    assign_attributes(DocumentParser::CorporateInformation.new(corporate_information_path).parse.attributes) if corporate_information_path
-    self.details_searched_at = Time.zone.now
-
-    save!
-  end
-
-  def remove_dir
-    FileUtils.rm_rf(document_dir_path)
-  end
-
-  def document_file_path(file_path)
-    Rails.root.join('lib/documents', document_id, file_path).to_s
-  end
-
-  private
-
-  def document_dir_path
-    Rails.root.join('lib/documents', document_id).to_s
-  end
-
-  def document_zip_path
-    Rails.root.join('lib/documents', document_id, 'download.zip').to_s
-  end
-
-  def public_doc_path
-    document_file_path('XBRL/PublicDoc')
-  end
-
-  def header_path
-    @header_path ||= search_path('0000000')
-  end
-
-  def corporate_information_path
-    @corporate_information_path ||= search_path('0101010')
-  end
-
-  def search_path(file_type)
-    file_name = Dir.open(public_doc_path, &:to_a).find { |path| path.include?(file_type) }
-
-    return unless file_name
-
-    Rails.root.join(public_doc_path, file_name).to_s
   end
 end

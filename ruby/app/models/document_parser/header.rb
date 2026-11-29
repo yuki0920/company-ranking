@@ -3,6 +3,20 @@
 class DocumentParser::Header
   require 'open-uri'
 
+  def self.period_context(html, start_date, end_date)
+    Nokogiri::XML(html).xpath('//*[local-name()="context"]').each do |context|
+      year = context['id'].to_s[/\A(CurrentYear|Prior\d+Year)Duration(?:_NonConsolidatedMember)?\z/, 1]
+      next unless year
+
+      period = context.at_xpath('./*[local-name()="period"]')
+      next unless period
+
+      return year if period.at_xpath('./*[local-name()="startDate"]')&.text == start_date.iso8601 &&
+                     period.at_xpath('./*[local-name()="endDate"]')&.text == end_date.iso8601
+    end
+    raise "Missing annual period #{start_date}..#{end_date}"
+  end
+
   def initialize(src_path)
     @src_path = src_path
     @document = Document::Header.new
